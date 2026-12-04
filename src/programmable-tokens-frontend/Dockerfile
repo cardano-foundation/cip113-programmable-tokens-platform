@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for CIP-113 Programmable Tokens Frontend
-# Creates optimized production build with Node.js server
+# Creates a standalone production build run directly by Node.js
 
 # Stage 1: Dependencies
 FROM node:20-alpine AS deps
@@ -52,13 +52,10 @@ RUN npm run build
 FROM node:20-alpine AS runner
 WORKDIR /app
 
-# Install only production dependencies, plus typescript needed for next.config.ts
-COPY package.json package-lock.json ./
-RUN npm ci --only=production && npm install typescript
-
-# Copy necessary files from builder
-COPY --from=builder /app/next.config.ts ./
-COPY --from=builder /app/.next ./.next
+# The standalone output carries its own traced node_modules and server.js; static assets and
+# public/ are not part of it and are copied beside it, as Next.js documents.
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
 # Create non-root user
@@ -85,5 +82,5 @@ LABEL org.opencontainers.image.description="Web interface for CIP-113 programmab
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD node -e "require('http').get('http://localhost:3000', (r) => {if (r.statusCode !== 200) throw new Error(r.statusCode)})"
 
-# Start Next.js server
-CMD ["npm", "start"]
+# Start the standalone server directly: no npm parent process holding memory beside Node.
+CMD ["node", "server.js"]
