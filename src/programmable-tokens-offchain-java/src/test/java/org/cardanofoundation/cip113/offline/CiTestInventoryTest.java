@@ -50,7 +50,7 @@ class CiTestInventoryTest {
     // the offline package.
     // 2026-10-24 (handlers built on CCL, approved): -2 DummyCclEquivalenceTest, CclRouterTest (the
     // router and legacy bodies they compared are gone), +1 HandlersOnCclTest (offline, in CI).
-    private static final int EXPECTED_TEST_CLASS_COUNT = 107; // +1 DevnetCclPathsTest (not in CI, submits)
+    private static final int EXPECTED_TEST_CLASS_COUNT = 108; // +1 DevnetCclPathsTest (not in CI, submits); +1 BalanceListenerSpentLookupTest (offline package)
 
     /** Why the rest are out: they submit transactions, need a database, or need a live backend. */
     private static final String NOT_IN_CI_REASON =

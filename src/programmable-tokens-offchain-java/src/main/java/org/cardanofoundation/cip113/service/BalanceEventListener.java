@@ -5,6 +5,7 @@ import com.bloxbean.cardano.client.transaction.spec.Value;
 import com.bloxbean.cardano.yaci.helper.model.Transaction;
 import com.bloxbean.cardano.yaci.store.common.domain.Amt;
 import com.bloxbean.cardano.yaci.store.events.TransactionEvent;
+import com.bloxbean.cardano.yaci.store.utxo.storage.impl.model.AddressUtxoEntity;
 import com.bloxbean.cardano.yaci.store.utxo.storage.impl.model.UtxoId;
 import com.bloxbean.cardano.yaci.store.utxo.storage.impl.repository.UtxoRepository;
 import com.easy1staking.cardano.util.AmountUtil;
@@ -12,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.cardanofoundation.cip113.entity.ProtocolParamsEntity;
 import org.cardanofoundation.cip113.model.TransactionType;
+import org.cardanofoundation.cip113.repository.SpentInputUtxoRepository;
 import org.cardanofoundation.cip113.util.AddressUtil;
 import org.cardanofoundation.cip113.util.BalanceValueHelper;
 import org.springframework.context.event.EventListener;
@@ -29,6 +31,7 @@ public class BalanceEventListener {
     private final BalanceService balanceService;
     private final ProtocolParamsService protocolParamsService;
     private final UtxoRepository utxoRepository;
+    private final SpentInputUtxoRepository spentInputUtxoRepository;
 
     @EventListener
     public void processEvent(TransactionEvent transactionEvent) {
@@ -52,6 +55,18 @@ public class BalanceEventListener {
         var slot = transactionEvent.getMetadata().getSlot();
         var blockHeight = transactionEvent.getMetadata().getBlock();
 
+        // Every input of the block, resolved in one query. This listener sees EVERY transaction
+        // on chain, so the per-input findById it replaces cost a database round trip per input
+        // per block — the dominant cost while the indexer catches up. An input whose UTxO is not
+        // indexed (created before sync-start) is simply absent, as before.
+        Map<String, AddressUtxoEntity> spentUtxos = findSpentUtxos(transactionEvent.getTransactions());
+        // An output created earlier in this same block is looked up per input, as it always was:
+        // whether it is visible yet depends on when the utxo store writes it, and that timing
+        // must not move.
+        Set<String> blockTxHashes = transactionEvent.getTransactions().stream()
+                .map(Transaction::getTxHash)
+                .collect(Collectors.toSet());
+
         // Process each transaction
         transactionEvent.getTransactions()
                 .forEach(transaction -> {
@@ -69,14 +84,16 @@ public class BalanceEventListener {
                                 int outputIndex = input.getIndex();
 
                                 // Look up the UTxO
-                                var utxoOpt = utxoRepository.findById(new UtxoId(inputTxHash, outputIndex));
+                                AddressUtxoEntity utxo = spentUtxos.get(outRef(inputTxHash, outputIndex));
+                                if (utxo == null && blockTxHashes.contains(inputTxHash)) {
+                                    utxo = utxoRepository.findById(new UtxoId(inputTxHash, outputIndex)).orElse(null);
+                                }
 
-                                if (utxoOpt.isEmpty()) {
+                                if (utxo == null) {
                                     log.debug("UTxO not found for input: {}:{}", inputTxHash, outputIndex);
                                     return;
                                 }
 
-                                var utxo = utxoOpt.get();
                                 String address = utxo.getOwnerAddr();
 
                                 AddressUtil.AddressComponents components = AddressUtil.decompose(address);
@@ -148,6 +165,36 @@ public class BalanceEventListener {
                                 address, txHash, transactionType, BalanceValueHelper.toJson(newBalance));
                     });
                 });
+    }
+
+    /** Above this many hashes per query the IN list is split, to stay far from driver bind limits. */
+    private static final int SPENT_LOOKUP_CHUNK = 1000;
+
+    private Map<String, AddressUtxoEntity> findSpentUtxos(List<Transaction> transactions) {
+        Set<String> wanted = new HashSet<>();
+        Set<String> producingTxHashes = new LinkedHashSet<>();
+        transactions.forEach(tx -> tx.getBody().getInputs().forEach(input -> {
+            wanted.add(outRef(input.getTransactionId(), input.getIndex()));
+            producingTxHashes.add(input.getTransactionId());
+        }));
+
+        Map<String, AddressUtxoEntity> found = new HashMap<>();
+        List<String> hashes = new ArrayList<>(producingTxHashes);
+        for (int from = 0; from < hashes.size(); from += SPENT_LOOKUP_CHUNK) {
+            var chunk = hashes.subList(from, Math.min(from + SPENT_LOOKUP_CHUNK, hashes.size()));
+            for (AddressUtxoEntity utxo : spentInputUtxoRepository.findByTxHashIn(chunk)) {
+                // The query returns every output of each producing tx; keep only those spent here.
+                String ref = outRef(utxo.getTxHash(), utxo.getOutputIndex());
+                if (wanted.contains(ref)) {
+                    found.put(ref, utxo);
+                }
+            }
+        }
+        return found;
+    }
+
+    private static String outRef(String txHash, int outputIndex) {
+        return txHash + "#" + outputIndex;
     }
 
     /**
