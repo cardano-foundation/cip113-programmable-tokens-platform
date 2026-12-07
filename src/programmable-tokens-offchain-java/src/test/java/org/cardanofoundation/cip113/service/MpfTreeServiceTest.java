@@ -8,7 +8,6 @@ import org.cardanofoundation.cip113.repository.KycExtendedTokenRegistrationRepos
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -29,6 +28,7 @@ class MpfTreeServiceTest {
 
     private static final String POLICY_ID  = "aabbccdd001122334455667788990011aabbccdd001122334455667788990011";
     private static final String MEMBER_HEX = "0102030405060708091011121314151617181920212223242526272829303132";
+    private static final String OTHER_MEMBER_HEX = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";
     private static final long   VALID_UNTIL  = 9_999_999_999_999L;
     private static final long   NOW_BEFORE   = 9_000_000_000_000L;
     private static final long   NOW_AFTER    = VALID_UNTIL + 1;
@@ -68,6 +68,8 @@ class MpfTreeServiceTest {
         when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(POLICY_ID, MEMBER_HEX))
                 .thenReturn(Optional.of(leafEntity));
         when(tokenRegRepo.findByProgrammableTokenPolicyId(POLICY_ID)).thenReturn(Optional.empty());
+        // inclusionProof builds its proof from the published-leaf trie (the one whose root is on-chain).
+        when(leafRepo.findPublishedByProgrammableTokenPolicyId(POLICY_ID)).thenReturn(List.of(leafEntity));
 
         byte[] memberPkh = HexUtil.decodeHexString(MEMBER_HEX);
 
@@ -102,20 +104,14 @@ class MpfTreeServiceTest {
     @Test
     void putMember_persistsLeafToRepository() {
         byte[] memberPkh = HexUtil.decodeHexString(MEMBER_HEX);
-        when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(POLICY_ID, MEMBER_HEX))
-                .thenReturn(Optional.empty());
-        when(leafRepo.save(any())).thenAnswer(i -> i.getArgument(0));
 
         service.putMember(POLICY_ID, memberPkh, VALID_UNTIL, "addr1", "session-1");
 
-        ArgumentCaptor<KycExtendedMemberLeafEntity> captor =
-                ArgumentCaptor.forClass(KycExtendedMemberLeafEntity.class);
-        verify(leafRepo).save(captor.capture());
-        KycExtendedMemberLeafEntity saved = captor.getValue();
-        assertEquals(MEMBER_HEX, saved.getMemberPkh());
-        assertEquals(VALID_UNTIL, saved.getValidUntilMs());
-        assertEquals("addr1", saved.getBoundAddress());
-        assertEquals("session-1", saved.getKycSessionId());
+        // putMember persists through a native upsert (no find-then-insert race), then flushes.
+        // Every field is matched exactly: a swapped boundAddress / sessionId must fail here.
+        verify(leafRepo).upsertMember(eq(POLICY_ID), eq(MEMBER_HEX), eq(VALID_UNTIL),
+                eq("addr1"), eq("session-1"), any(Instant.class));
+        verify(leafRepo).flush();
     }
 
     @Test
@@ -127,15 +123,17 @@ class MpfTreeServiceTest {
 
     @Test
     void inclusionProof_expiredMember_returnsEmpty() {
-        when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(POLICY_ID, MEMBER_HEX))
-                .thenReturn(Optional.of(leaf(MEMBER_HEX, VALID_UNTIL)));
+        // The member IS in the published trie; only the expiry filter makes the result empty.
+        when(leafRepo.findPublishedByProgrammableTokenPolicyId(POLICY_ID))
+                .thenReturn(List.of(leaf(MEMBER_HEX, VALID_UNTIL)));
         assertTrue(service.inclusionProof(POLICY_ID, HexUtil.decodeHexString(MEMBER_HEX), NOW_AFTER).isEmpty());
     }
 
     @Test
     void inclusionProof_unknownMember_returnsEmpty() {
-        when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(eq(POLICY_ID), any()))
-                .thenReturn(Optional.empty());
+        // Non-empty published trie that does not contain the queried member.
+        when(leafRepo.findPublishedByProgrammableTokenPolicyId(POLICY_ID))
+                .thenReturn(List.of(leaf(OTHER_MEMBER_HEX, VALID_UNTIL)));
         assertTrue(service.inclusionProof(POLICY_ID, HexUtil.decodeHexString(MEMBER_HEX), NOW_BEFORE).isEmpty());
     }
 
@@ -175,14 +173,18 @@ class MpfTreeServiceTest {
     }
 
     @Test
-    void failureInjection_saveFails_leafNotPersisted() {
+    void failureInjection_upsertFails_leafNotPersisted() {
         byte[] memberPkh = HexUtil.decodeHexString(MEMBER_HEX);
-        when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(POLICY_ID, MEMBER_HEX))
-                .thenReturn(Optional.empty());
-        when(leafRepo.save(any())).thenThrow(new RuntimeException("DB write failed"));
+        RuntimeException boom = new RuntimeException("DB write failed");
+        doThrow(boom).when(leafRepo).upsertMember(eq(POLICY_ID), eq(MEMBER_HEX), eq(VALID_UNTIL),
+                isNull(), isNull(), any(Instant.class));
 
-        assertThrows(RuntimeException.class,
+        // assertSame, not just the type: a Mockito strictness error is also a RuntimeException
+        // and must not pass for the injected failure.
+        RuntimeException thrown = assertThrows(RuntimeException.class,
                 () -> service.putMember(POLICY_ID, memberPkh, VALID_UNTIL, null, null));
+        assertSame(boom, thrown);
+        verify(leafRepo, never()).flush();
 
         // After the failure, currentRoot reflects empty trie (no leaves were committed)
         when(leafRepo.findByProgrammableTokenPolicyId(POLICY_ID)).thenReturn(List.of());
@@ -206,9 +208,7 @@ class MpfTreeServiceTest {
     void tokenRegistration_onchainRoot_resolvedInLeafView() {
         byte[] memberPkh = HexUtil.decodeHexString(MEMBER_HEX);
         KycExtendedMemberLeafEntity leafEntity = leaf(MEMBER_HEX, VALID_UNTIL);
-        stubLeaves(List.of(leafEntity));
-        when(leafRepo.findByProgrammableTokenPolicyIdAndMemberPkh(POLICY_ID, MEMBER_HEX))
-                .thenReturn(Optional.of(leafEntity));
+        when(leafRepo.findPublishedByProgrammableTokenPolicyId(POLICY_ID)).thenReturn(List.of(leafEntity));
         when(tokenRegRepo.findByProgrammableTokenPolicyId(POLICY_ID))
                 .thenReturn(Optional.of(KycExtendedTokenRegistrationEntity.builder()
                         .programmableTokenPolicyId(POLICY_ID)
