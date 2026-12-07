@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Guards the CI test allowlist in {@code build.gradle}: what it may match, and when its
- * quarantine expires.
+ * quarantine expires. A non-empty quarantine must carry an expiry date; an empty one has nothing
+ * to expire and needs none.
  *
  * <p><strong>Why the allowlist exists at all.</strong> A bare {@code ./gradlew test} runs classes
  * that BUILD AND SUBMIT REAL TRANSACTIONS — {@code Preview*}, {@code Preprod*}, {@code Devnet*},
@@ -50,7 +51,7 @@ class CiTestInventoryTest {
     // the offline package.
     // 2026-10-24 (handlers built on CCL, approved): -2 DummyCclEquivalenceTest, CclRouterTest (the
     // router and legacy bodies they compared are gone), +1 HandlersOnCclTest (offline, in CI).
-    private static final int EXPECTED_TEST_CLASS_COUNT = 108; // +1 DevnetCclPathsTest (not in CI, submits); +1 BalanceListenerSpentLookupTest (offline package)
+    private static final int EXPECTED_TEST_CLASS_COUNT = 109; // +1 DevnetCclPathsTest (not in CI, submits); +1 BalanceListenerSpentLookupTest, +1 AssetLookupByHolderTest (offline package)
 
     /** Why the rest are out: they submit transactions, need a database, or need a live backend. */
     private static final String NOT_IN_CI_REASON =
@@ -126,15 +127,25 @@ class CiTestInventoryTest {
     }
 
     @Test
-    @DisplayName("the backend test quarantine has not silently outlived its expiry")
+    @DisplayName("a non-empty backend test quarantine has an expiry and has not silently outlived it")
     void quarantineHasNotExpired() throws IOException {
         String src = buildFile();
+        // The list itself must exist even when empty (groovyList asserts that), so the next
+        // quarantine has a home. An empty quarantine has nothing to expire; the moment it gains an
+        // entry, the expiry below is mandatory again.
+        var quarantined = groovyList(src, "ciQuarantinedTests");
+        // Skip only for a LITERALLY empty list. groovyList reads single-quoted entries only, so
+        // testing quarantined.isEmpty() would let ["FooTest"] (valid Groovy) skip the expiry check.
+        Matcher raw = Pattern.compile("ext\\.ciQuarantinedTests\\s*=\\s*\\[(.*?)]", Pattern.DOTALL).matcher(src);
+        if (raw.find() && raw.group(1).isBlank()) {
+            return;
+        }
+
         Matcher m = Pattern.compile("ext\\.ciQuarantineExpiry\\s*=\\s*'(\\d{4}-\\d{2}-\\d{2})'").matcher(src);
         assertTrue(m.find(), "ext.ciQuarantineExpiry is gone from build.gradle. A quarantine "
                 + "without an expiry is a deletion with extra steps — restore the date.");
 
         LocalDate expiry = LocalDate.parse(m.group(1));
-        var quarantined = groovyList(src, "ciQuarantinedTests");
 
         assertFalse(LocalDate.now().isAfter(expiry),
                 "The backend test quarantine expired on " + expiry + ". These classes were "

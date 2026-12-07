@@ -35,8 +35,10 @@ import java.util.List;
  *
  * <p>The query is native because {@code address_utxo.amounts} is a {@code jsonb} column, not
  * a mapped association, so JPQL cannot see inside it. {@code @>} is a containment test
- * against a one-element array, which is index-friendly and matches on {@code unit} alone
- * regardless of the quantity or the other assets in the same UTxO.
+ * against a one-element array, which matches on {@code unit} alone regardless of the quantity
+ * or the other assets in the same UTxO. It would be index-friendly with a GIN index on
+ * {@code amounts}; yaci-store creates none, so on its own it scans the whole table — which is
+ * why {@link #findUnspentHoldingUnitAt} exists.
  */
 public interface LocalAssetUtxoRepository extends JpaRepository<AddressUtxoEntity, String> {
 
@@ -55,4 +57,25 @@ public interface LocalAssetUtxoRepository extends JpaRepository<AddressUtxoEntit
             ORDER BY u.slot DESC
             """, nativeQuery = true)
     List<AddressUtxoEntity> findUnspentHoldingUnit(@Param("unitJson") String unitJson);
+
+    /**
+     * {@link #findUnspentHoldingUnit}, restricted to one holder address.
+     *
+     * <p>⛔ <b>Prefer this one.</b> The containment test above is "index-friendly" only if an
+     * index exists, and yaci-store 0.1.6 creates none on {@code amounts}: the unscoped query is a
+     * sequential scan of every UTxO since the sync start (measured 2026-12-07: 21-63 s per call
+     * on preprod). {@code owner_addr} has an index ({@code idx_address_utxo_owner_addr}), so
+     * this reads only the UTxOs at that address. {@code UtxoProvider} supplies the address.
+     */
+    @Query(value = """
+            SELECT u.* FROM address_utxo u
+            WHERE u.owner_addr = :ownerAddr
+              AND u.amounts @> CAST(:unitJson AS jsonb)
+              AND NOT EXISTS (
+                  SELECT 1 FROM tx_input i
+                  WHERE i.tx_hash = u.tx_hash AND i.output_index = u.output_index)
+            ORDER BY u.slot DESC
+            """, nativeQuery = true)
+    List<AddressUtxoEntity> findUnspentHoldingUnitAt(@Param("ownerAddr") String ownerAddr,
+                                                     @Param("unitJson") String unitJson);
 }

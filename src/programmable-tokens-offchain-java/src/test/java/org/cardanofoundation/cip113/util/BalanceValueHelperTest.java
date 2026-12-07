@@ -13,6 +13,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class BalanceValueHelperTest {
 
+    // A real policy ID is 28 bytes = 56 hex chars; AssetType.fromUnit rejects anything shorter.
+    private static final String POLICY_ID = "0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    // Unit = policy ID + hex(asset name). Spelled out (hex of "assetName1") rather than derived
+    // through AssetType, so the expectation does not come from the code under test.
+    private static final String ASSET_UNIT = POLICY_ID + "61737365744e616d6531";
+
     @Test
     void testCalculateSignedDiff_PositiveDiff() {
         // Given - balance increased
@@ -50,11 +56,11 @@ class BalanceValueHelperTest {
         // Given
         Value previous = createBalanceWithAssets(
                 BigInteger.valueOf(1000),
-                "policyId1", "assetName1", BigInteger.valueOf(100)
+                POLICY_ID, "assetName1", BigInteger.valueOf(100)
         );
         Value current = createBalanceWithAssets(
                 BigInteger.valueOf(2000),
-                "policyId1", "assetName1", BigInteger.valueOf(75)
+                POLICY_ID, "assetName1", BigInteger.valueOf(75)
         );
 
         String previousJson = BalanceValueHelper.toJson(previous);
@@ -65,7 +71,7 @@ class BalanceValueHelperTest {
 
         // Then
         assertEquals("1000", diff.get("lovelace")); // Increased by 1000
-        assertEquals("-25", diff.get("policyId1assetName1")); // Decreased by 25
+        assertEquals("-25", diff.get(ASSET_UNIT)); // Decreased by 25
     }
 
     @Test
@@ -87,7 +93,7 @@ class BalanceValueHelperTest {
         Value previous = Value.builder().coin(BigInteger.valueOf(1000)).build();
         Value current = createBalanceWithAssets(
                 BigInteger.valueOf(1000),
-                "policyId1", "assetName1", BigInteger.valueOf(50)
+                POLICY_ID, "assetName1", BigInteger.valueOf(50)
         );
 
         String previousJson = BalanceValueHelper.toJson(previous);
@@ -98,7 +104,7 @@ class BalanceValueHelperTest {
 
         // Then
         assertFalse(diff.containsKey("lovelace")); // No change in lovelace
-        assertEquals("50", diff.get("policyId1assetName1")); // New asset
+        assertEquals("50", diff.get(ASSET_UNIT)); // New asset
     }
 
     @Test
@@ -106,7 +112,7 @@ class BalanceValueHelperTest {
         // Given - asset removed in current
         Value previous = createBalanceWithAssets(
                 BigInteger.valueOf(1000),
-                "policyId1", "assetName1", BigInteger.valueOf(50)
+                POLICY_ID, "assetName1", BigInteger.valueOf(50)
         );
         Value current = Value.builder().coin(BigInteger.valueOf(1000)).build();
 
@@ -118,7 +124,7 @@ class BalanceValueHelperTest {
 
         // Then
         assertFalse(diff.containsKey("lovelace")); // No change in lovelace
-        assertEquals("-50", diff.get("policyId1assetName1")); // Asset removed (negative)
+        assertEquals("-50", diff.get(ASSET_UNIT)); // Asset removed (negative)
     }
 
     @Test

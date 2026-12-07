@@ -16,7 +16,9 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 @RequiredArgsConstructor
@@ -266,12 +268,104 @@ public class UtxoProvider {
         // Preferring local over remote also removes a network round trip from the hot path
         // and keeps the answer consistent with the UTxO set the builders are already using
         // via HybridUtxoSupplier.
+        //
+        // ⛔ BUT ASK IT AT AN ADDRESS WHENEVER ONE IS KNOWN. yaci-store has no index on
+        // address_utxo.amounts, so the unscoped by-unit query is a sequential scan of every UTxO
+        // since the sync start: measured 2026-12-07 at 21-63 s per call on preprod, and mainnet's
+        // table is far larger. owner_addr IS indexed. So: find the holder address first — from
+        // where this unit was last seen, else from one remote asset-index call — and ask the
+        // local index at that address. The address is only a shortcut: on any miss, everything
+        // below runs exactly as it did before.
+        Optional<Utxo> atHolder = findAtKnownHolder(unit);
+        if (atHolder.isPresent()) {
+            return atHolder;
+        }
+
         Optional<Utxo> local = findUnspentHoldingUnitLocally(unit);
         if (local.isPresent()) {
+            remember(unit, local.get().getAddress());
             return local;
         }
 
         return findUtxoByAssetViaAssetIndex(unit, policyId, assetNameHex);
+    }
+
+    /**
+     * Where each unit was last found, by holder address. Only ever a hint for
+     * {@link #findAtKnownHolder}: a stale entry costs one indexed miss and is dropped.
+     */
+    private final Map<String, String> holderAddressByUnit = new ConcurrentHashMap<>();
+
+    /** Plenty for every NFT this backend tracks; a bound only so an unexpected caller cannot grow it forever. */
+    private static final int MAX_REMEMBERED_HOLDERS = 10_000;
+
+    /**
+     * The local UTxO holding {@code unit} at the address it was last seen at, or else at the
+     * address the remote asset index reports — both answered by an indexed {@code owner_addr}
+     * lookup rather than a table scan. Empty when neither address yields it; the caller then
+     * takes the unscoped path.
+     *
+     * <p>For a unit held in several UTxOs this answers from one holder address rather than
+     * the newest holder anywhere. Every caller looks up an NFT, which has one holder.
+     */
+    private Optional<Utxo> findAtKnownHolder(String unit) {
+        if (localAssetUtxoRepository == null) {
+            return Optional.empty();
+        }
+        String remembered = holderAddressByUnit.get(unit);
+        if (remembered != null) {
+            Optional<Utxo> hit = findUnspentHoldingUnitAt(remembered, unit);
+            if (hit.isPresent()) {
+                return hit;
+            }
+            holderAddressByUnit.remove(unit, remembered);
+        }
+        String reported = holderAddressFromAssetIndex(unit);
+        if (reported != null && !reported.equals(remembered)) {
+            Optional<Utxo> hit = findUnspentHoldingUnitAt(reported, unit);
+            if (hit.isPresent()) {
+                remember(unit, reported);
+                return hit;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The first holder address the remote asset index reports, or null when it reports none or fails. */
+    private String holderAddressFromAssetIndex(String unit) {
+        try {
+            var result = bfBackendService.getAssetService().getAssetAddresses(unit, 1, 1);
+            if (result.isSuccessful() && result.getValue() != null && !result.getValue().isEmpty()) {
+                return result.getValue().getFirst().getAddress();
+            }
+        } catch (Exception e) {
+            log.debug("asset index could not report a holder for {}: {}", unit, e.toString());
+        }
+        return null;
+    }
+
+    private void remember(String unit, String address) {
+        if (address == null) {
+            return;
+        }
+        if (holderAddressByUnit.size() >= MAX_REMEMBERED_HOLDERS) {
+            holderAddressByUnit.clear();
+        }
+        holderAddressByUnit.put(unit, address);
+    }
+
+    private Optional<Utxo> findUnspentHoldingUnitAt(String address, String unit) {
+        try {
+            var rows = localAssetUtxoRepository.findUnspentHoldingUnitAt(address, unitJson(unit));
+            return rows.isEmpty() ? Optional.empty() : Optional.of(UtxoUtil.toUtxo(rows.getFirst()));
+        } catch (Exception e) {
+            log.warn("local by-unit lookup for {} at {} failed: {}", unit, address, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private static String unitJson(String unit) {
+        return "[{\"unit\":\"" + unit + "\"}]";
     }
 
     /**
@@ -281,14 +375,16 @@ public class UtxoProvider {
      * without one) or when the index genuinely has no such UTxO — in the latter case the
      * caller falls through to the remote asset index, which covers the window where this
      * backend is still syncing but a remote indexer is already ahead.
+     *
+     * <p>⚠ A sequential scan of {@code address_utxo} — see {@link #findUtxoByAsset}. Reached
+     * only when no holder address yielded the unit.
      */
     private Optional<Utxo> findUnspentHoldingUnitLocally(String unit) {
         if (localAssetUtxoRepository == null) {
             return Optional.empty();
         }
         try {
-            var rows = localAssetUtxoRepository.findUnspentHoldingUnit(
-                    "[{\"unit\":\"" + unit + "\"}]");
+            var rows = localAssetUtxoRepository.findUnspentHoldingUnit(unitJson(unit));
             if (rows.isEmpty()) {
                 return Optional.empty();
             }
