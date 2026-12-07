@@ -116,25 +116,22 @@ ext.ciTestPatterns = [
 		'*ConditionalBeanWiringTest',
 		'*RegistryCredentialCrossCheckTest',
 		'*ShippedDispatcherDerivationTest',
+		// Offline, mock-backed. Quarantined from before 2026-08-14 until 2026-12-07, when their stale
+		// fixtures and stubs were rewritten to the current code and they joined CI.
+		'*BalanceValueHelperTest',
+		'*AddressUtilTest',
+		'*MpfTreeServiceTest',
 ]
 
 // ---------------------------- QUARANTINE ----------------------------
-// Failing on a clean tree since before 2026-08-14 and NOT caused by anything in CI. Excluded so
-// the other ~90 tests can run at all: a permanently red check is the noise floor, but `-x test`
-// was worse — it made every passing test invisible, so nothing prompted the question.
+// Empty since 2026-12-07. To quarantine a failing class: leave it out of ciTestPatterns, name it
+// in this list, AND add a dated  ext.ciQuarantineExpiry = YYYY-MM-DD  line (quoted, like the
+// patterns). CiTestInventoryTest fails when a non-empty quarantine has no expiry or has outlived
+// it: a quarantine with no expiry is a deletion with extra steps.
 //
-// EXPIRES 2026-10-31. CiTestInventoryTest FAILS once that date passes, which is the point: a
-// quarantine with no expiry is a deletion with extra steps. On that date, fix or delete them.
-//
-//   BalanceValueHelperTest  (3) IllegalArgumentException, "Invalid asset unit length: 29"
-//   AddressUtilTest         (2) expected: not <null>
-//   MpfTreeServiceTest      (6) Mockito Wanted-but-not-invoked + UnnecessaryStubbingException
-ext.ciQuarantinedTests = [
-		'BalanceValueHelperTest',
-		'AddressUtilTest',
-		'MpfTreeServiceTest',
-]
-ext.ciQuarantineExpiry = '2026-10-31'
+// Keep the list a bare [] while empty. Any quoted text inside the brackets, even in a comment,
+// is read as an entry.
+ext.ciQuarantinedTests = []
 
 // Headroom below the 133 tests the allowlist matched on 2026-10-01.
 ext.CI_TEST_FLOOR = 110

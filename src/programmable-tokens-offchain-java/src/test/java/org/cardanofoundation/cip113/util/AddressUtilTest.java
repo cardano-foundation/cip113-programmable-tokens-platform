@@ -1,41 +1,52 @@
 package org.cardanofoundation.cip113.util;
 
+import com.bloxbean.cardano.client.address.AddressProvider;
+import com.bloxbean.cardano.client.address.Credential;
+import com.bloxbean.cardano.client.common.model.Networks;
+import com.bloxbean.cardano.client.util.HexUtil;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class AddressUtilTest {
 
+    // Two distinct 28-byte credential hashes, so a swapped payment/stake extraction is caught.
+    private static final String PAYMENT_HASH = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c";
+    private static final String STAKE_HASH   = "f1f2f3f4f5f6f7f8f9fafbfcfdfeff00a1a2a3a4a5a6a7a8a9aaabac";
+
     @Test
     void testDecomposeBaseAddress() {
-        // Given - a base address (payment + stake)
-        // Note: This is a test address - in real tests you'd use actual mainnet/testnet addresses
-        String baseAddress = "addr1q9xyz..."; // Example base address with payment and stake credentials
+        // Given - a real mainnet base address (payment + stake) built from known credentials
+        String baseAddress = AddressProvider.getBaseAddress(
+                Credential.fromKey(HexUtil.decodeHexString(PAYMENT_HASH)),
+                Credential.fromKey(HexUtil.decodeHexString(STAKE_HASH)),
+                Networks.mainnet()).toBech32();
 
         // When
         AddressUtil.AddressComponents components = AddressUtil.decompose(baseAddress);
 
         // Then
         assertNotNull(components);
-        assertNotNull(components.getPaymentScriptHash());
+        assertEquals(PAYMENT_HASH, components.getPaymentScriptHash());
         // Base addresses have stake credentials
-        // assertNotNull(components.getStakeKeyHash());
+        assertEquals(STAKE_HASH, components.getStakeKeyHash());
     }
 
     @Test
     void testDecomposeEnterpriseAddress() {
-        // Given - an enterprise address (payment only, no stake)
-        // Note: This is a test address
-        String enterpriseAddress = "addr1v8xyz..."; // Example enterprise address
+        // Given - a real mainnet enterprise address (payment only, no stake)
+        String enterpriseAddress = AddressProvider.getEntAddress(
+                Credential.fromKey(HexUtil.decodeHexString(PAYMENT_HASH)),
+                Networks.mainnet()).toBech32();
 
         // When
         AddressUtil.AddressComponents components = AddressUtil.decompose(enterpriseAddress);
 
         // Then
         assertNotNull(components);
-        assertNotNull(components.getPaymentScriptHash());
+        assertEquals(PAYMENT_HASH, components.getPaymentScriptHash());
         // Enterprise addresses don't have stake credentials
-        // assertNull(components.getStakeKeyHash());
+        assertNull(components.getStakeKeyHash());
     }
 
     @Test
