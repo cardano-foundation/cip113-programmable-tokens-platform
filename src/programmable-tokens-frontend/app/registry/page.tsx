@@ -12,13 +12,20 @@
  * node the indexer never wrote is simply absent from it. Both views share the integrity banner;
  * see `lib/registry/walk.ts` for what it can catch and why each failure means what it says.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Link2, RefreshCw, Search } from "lucide-react";
 import { useProtocolVersion } from "@/contexts/protocol-version-context";
 import { Cip171ProvenanceBadge } from "@/components/cip171/provenance-badge";
 import { CopyButton } from "@/components/ui/copy-button";
 import { truncateAddress } from "@/lib/utils/format";
-import { loadRegistry, entryMatches, type RegistryEntry, type RegistryView } from "@/lib/registry/load";
+import {
+  loadRegistryNodes,
+  loadContexts,
+  withContext,
+  entryMatches,
+  type RegistryEntry,
+  type RegistryView,
+} from "@/lib/registry/load";
 import { LABELLED_MODULES, moduleLabel } from "@/lib/registry/modules";
 import { allowedModules } from "@/lib/registry/available-modules";
 import { getCardanoNetwork } from "@/lib/utils/network";
@@ -62,20 +69,35 @@ export default function RegistryPage() {
   const [types, setTypes] = useState<Set<string>>(new Set());
   const [chainMode, setChainMode] = useState(false);
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  // Bumped by every load, so contexts still arriving for a superseded load are dropped.
+  const generation = useRef(0);
 
   const load = useCallback(async () => {
+    const mine = ++generation.current;
+    const stale = () => generation.current !== mine;
     setLoading(true);
     setError(null);
+    let listed: RegistryView;
     try {
-      setView(await loadRegistry(selectedVersion?.txHash));
+      listed = await loadRegistryNodes(selectedVersion?.txHash);
     } catch (e) {
+      if (stale()) return;
       // Shown, never swallowed. The wallet list catches its own failure and renders an empty
       // state, which is how "the backend is down" becomes "you have no tokens".
       setError((e as Error).message);
       setView(null);
-    } finally {
       setLoading(false);
+      return;
     }
+    if (stale()) return;
+    // The list is on screen now; names, types and provenance fill in as each context arrives.
+    setView(listed);
+    setLoading(false);
+    await loadContexts(
+      listed.entries.map((e) => e.node.key),
+      (policyId, context) => setView((v) => (v ? withContext(v, policyId, context) : v)),
+      stale,
+    );
   }, [selectedVersion?.txHash]);
 
   useEffect(() => {
@@ -316,8 +338,12 @@ function RegistryRow({
       >
         <td className="px-3 py-2">
           <div className="flex flex-col">
-            <span className="font-medium text-white">
-              {context?.assetName ? decodeName(context.assetName) : "Unnamed token"}
+            <span className={entry.contextPending ? "text-dark-500" : "font-medium text-white"}>
+              {entry.contextPending
+                ? "Loading…"
+                : context?.assetName
+                  ? decodeName(context.assetName)
+                  : "Unnamed token"}
             </span>
             <span className="font-mono text-[0.72rem] text-dark-400">
               {truncateAddress(node.key, 10, 8)}
@@ -325,12 +351,16 @@ function RegistryRow({
           </div>
         </td>
         <td className="px-3 py-2">
-          <span
-            title={label.blurb}
-            className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[0.64rem] uppercase tracking-wider ${TAG_CLASS[label.kind]}`}
-          >
-            {label.label}
-          </span>
+          {entry.contextPending ? (
+            <span className="inline-block h-4 w-14 animate-pulse rounded bg-dark-800 motion-reduce:animate-none" aria-label="Loading type" />
+          ) : (
+            <span
+              title={label.blurb}
+              className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[0.64rem] uppercase tracking-wider ${TAG_CLASS[label.kind]}`}
+            >
+              {label.label}
+            </span>
+          )}
           {orphaned && (
             <span className="ml-1.5 inline-block rounded border border-red-700 px-1.5 py-0.5 font-mono text-[0.62rem] uppercase text-red-300">
               unreachable
@@ -338,7 +368,12 @@ function RegistryRow({
           )}
         </td>
         <td className="px-3 py-2">
-          <Cip171ProvenanceBadge policyId={node.key} />
+          {!entry.contextPending && (
+            <Cip171ProvenanceBadge
+              policyId={node.key}
+              transferLogicScript={context?.transferLogicScript ?? null}
+            />
+          )}
         </td>
         <td className="px-3 py-2">
           <div className="flex gap-1">
