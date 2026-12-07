@@ -21,9 +21,21 @@ import {
  *
  * <p>Two hops, because neither endpoint alone is enough: the wallet knows a token's policy id,
  * the backend maps that to the transfer-logic script hash, and the registry maps that hash to
- * a source. Both are cached, so a repeated token costs nothing.
+ * a source. Only the second hop is cached; the first is a backend call per badge.
+ *
+ * <p>⚠ So a caller that already holds the token's context passes `transferLogicScript` (`null`
+ * when it has none) and the first hop is skipped. The registry page does: it had already loaded
+ * every context, and each badge then asked for its row's context again, doubling the page's
+ * slowest request.
  */
-export function Cip171ProvenanceBadge({ policyId }: { policyId: string }) {
+export function Cip171ProvenanceBadge({
+  policyId,
+  transferLogicScript,
+}: {
+  policyId: string;
+  /** The token's transfer-logic script hash when the caller already has it; omit to fetch it. */
+  transferLogicScript?: string | null;
+}) {
   const [record, setRecord] = useState<Cip171Record | null>(null);
   const [open, setOpen] = useState(false);
 
@@ -31,8 +43,10 @@ export function Cip171ProvenanceBadge({ policyId }: { policyId: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const context = await getTokenContext(policyId);
-        const hash = context?.transferLogicScript;
+        const hash =
+          transferLogicScript !== undefined
+            ? transferLogicScript
+            : (await getTokenContext(policyId))?.transferLogicScript;
         if (!hash) return;
         const found = await lookupByScriptHash(hash);
         if (!cancelled && isVerified(found)) setRecord(found);
@@ -43,7 +57,7 @@ export function Cip171ProvenanceBadge({ policyId }: { policyId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [policyId]);
+  }, [policyId, transferLogicScript]);
 
   if (!record) return null;
 
