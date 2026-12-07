@@ -13,13 +13,6 @@ java {
 
 repositories {
 	mavenCentral()
-	maven {
-		name = "Central Portal Snapshots"
-		url = uri("https://central.sonatype.com/repository/maven-snapshots/")
-		content {
-			includeModule("id.veridian", "signify")
-		}
-	}
 }
 
 configurations.all {
@@ -56,7 +49,7 @@ dependencies {
 
     implementation('com.easy1staking:cardano-client-lib-extensions:0.0.4')
 
-	implementation 'id.veridian:signify:0.1.2-66227de-SNAPSHOT'
+	implementation 'id.veridian:signify:0.1.3'
 
 	// Version comes from the Spring Boot BOM (io.spring.dependency-management), NOT from
 	// a dynamic `latest.release`.
