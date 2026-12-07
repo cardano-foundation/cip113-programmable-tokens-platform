@@ -173,17 +173,19 @@ public class BalanceEventListener {
     private Map<String, AddressUtxoEntity> findSpentUtxos(List<Transaction> transactions) {
         Set<String> wanted = new HashSet<>();
         Set<String> producingTxHashes = new LinkedHashSet<>();
+        Set<Integer> outputIndexes = new HashSet<>();
         transactions.forEach(tx -> tx.getBody().getInputs().forEach(input -> {
             wanted.add(outRef(input.getTransactionId(), input.getIndex()));
             producingTxHashes.add(input.getTransactionId());
+            outputIndexes.add(input.getIndex());
         }));
 
         Map<String, AddressUtxoEntity> found = new HashMap<>();
         List<String> hashes = new ArrayList<>(producingTxHashes);
         for (int from = 0; from < hashes.size(); from += SPENT_LOOKUP_CHUNK) {
             var chunk = hashes.subList(from, Math.min(from + SPENT_LOOKUP_CHUNK, hashes.size()));
-            for (AddressUtxoEntity utxo : spentInputUtxoRepository.findByTxHashIn(chunk)) {
-                // The query returns every output of each producing tx; keep only those spent here.
+            for (AddressUtxoEntity utxo : spentInputUtxoRepository.findByOutputIndexInAndTxHashIn(outputIndexes, chunk)) {
+                // The query can return outputs of these txs that were not spent here; keep only those that were.
                 String ref = outRef(utxo.getTxHash(), utxo.getOutputIndex());
                 if (wanted.contains(ref)) {
                     found.put(ref, utxo);

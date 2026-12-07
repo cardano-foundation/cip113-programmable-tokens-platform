@@ -75,7 +75,7 @@ class BalanceListenerSpentLookupTest {
 
         var spentLookup = Mockito.mock(SpentInputUtxoRepository.class);
         // The batch sees only what earlier blocks wrote: both outputs of PREV_TX.
-        Mockito.when(spentLookup.findByTxHashIn(any()))
+        Mockito.when(spentLookup.findByOutputIndexInAndTxHashIn(any(), any()))
                 .thenReturn(List.of(utxo(PREV_TX, 0, PLB_ADDR, 5_000_000), utxo(PREV_TX, 1, OTHER_ADDR, 9_000_000)));
 
         var utxoRepository = Mockito.mock(UtxoRepository.class);
@@ -93,10 +93,15 @@ class BalanceListenerSpentLookupTest {
                 .transactions(List.of(tx1, tx2))
                 .build());
 
-        // One batch query covering every producing tx hash in the block.
+        // One batch query covering every producing tx hash in the block, AND the spent output
+        // indexes: address_utxo's primary key leads with output_index, so without them the
+        // query cannot use it and scans the whole table.
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<Integer>> indexes = ArgumentCaptor.forClass(Collection.class);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<String>> hashes = ArgumentCaptor.forClass(Collection.class);
-        Mockito.verify(spentLookup, Mockito.times(1)).findByTxHashIn(hashes.capture());
+        Mockito.verify(spentLookup, Mockito.times(1)).findByOutputIndexInAndTxHashIn(indexes.capture(), hashes.capture());
+        assertThat(indexes.getValue()).containsExactlyInAnyOrder(0, 1);
         assertThat(hashes.getValue()).containsExactlyInAnyOrder(PREV_TX, TX1, UNINDEXED_TX);
 
         // Exactly one per-input lookup: the same-block output. The unindexed input gets none.

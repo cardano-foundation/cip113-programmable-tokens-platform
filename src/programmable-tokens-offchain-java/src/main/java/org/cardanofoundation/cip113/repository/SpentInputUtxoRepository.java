@@ -16,11 +16,20 @@ import java.util.List;
  * value behind each input. {@code UtxoRepository.findAllById} does not help: {@code UtxoId} is a
  * composite key, and Spring Data's {@code SimpleJpaRepository} answers a composite-key
  * {@code findAllById} by calling {@code findById} once per id — the same round trip per input it
- * was meant to replace. Selecting by {@code tx_hash} alone uses the leading column of
- * {@code address_utxo}'s primary key; the caller matches the output index.
+ * was meant to replace.
+ *
+ * <p>⛔ <b>Both columns are bound, and the output index is not optional.</b> yaci-store declares
+ * {@code address_utxo}'s primary key as {@code (output_index, tx_hash)} — output index FIRST — and
+ * has no index on {@code tx_hash} alone. Filtering on {@code tx_hash IN (...)} by itself is
+ * therefore a sequential scan of the whole UTxO table on PostgreSQL 15, which has no skip scan:
+ * measured 2026-12-07 on yaci-store 0.1.6's DDL with 4.5M rows, ~280 ms per block, against
+ * ~11 ms with {@code output_index IN (...)} added, which turns it into a primary-key index scan.
+ * The caller matches exact {@code txHash#index} pairs afterwards.
  */
 public interface SpentInputUtxoRepository extends Repository<AddressUtxoEntity, UtxoId> {
 
-    @Query("SELECT a FROM AddressUtxoEntity a WHERE a.txHash IN :txHashes")
-    List<AddressUtxoEntity> findByTxHashIn(@Param("txHashes") Collection<String> txHashes);
+    @Query("SELECT a FROM AddressUtxoEntity a WHERE a.outputIndex IN :outputIndexes AND a.txHash IN :txHashes")
+    List<AddressUtxoEntity> findByOutputIndexInAndTxHashIn(
+            @Param("outputIndexes") Collection<Integer> outputIndexes,
+            @Param("txHashes") Collection<String> txHashes);
 }
