@@ -49,11 +49,11 @@ jobs:
           - network: preview
             blockfrost_url: https://cardano-preview.blockfrost.io/api/v0
             allow_no_trusted_deployment: "false"
-            api_base_url_default: https://preview-indexer.programmabletokens.xyz
+            api_base_url_default: https://api.programmable-tokens.preview.cardanofoundation.org
           - network: preprod
             blockfrost_url: https://cardano-preprod.blockfrost.io/api/v0
             allow_no_trusted_deployment: "false"
-            api_base_url_default: https://preprod-indexer.programmabletokens.xyz
+            api_base_url_default: https://api.programmable-tokens.preprod.cardanofoundation.org
           - network: mainnet
             blockfrost_url: https://cardano-mainnet.blockfrost.io/api/v0
             # ⛔ BACK TO "false", AS THE NOTE THAT STOOD HERE ASKED FOR. The override existed only
@@ -65,7 +65,7 @@ jobs:
             # module that cannot verify a member root. Verified: `NEXT_PUBLIC_NETWORK=mainnet
             # npm run check:trusted-deployments` passes with no override.
             allow_no_trusted_deployment: "false"
-            api_base_url_default: https://mainnet-indexer.programmabletokens.xyz
+            api_base_url_default: https://api.programmable-tokens.mainnet.cardanofoundation.org
 
     steps:
       - name: Skip if network not selected
